@@ -1,5 +1,6 @@
 'use client';
 
+import type { ExpressionSpecification, StyleSpecification } from 'maplibre-gl';
 import { useEffect, useRef, useState } from 'react';
 import styles from './VisitorMap.module.css';
 
@@ -22,11 +23,51 @@ function timeAgo(ts: number) {
   return `${Math.floor(h / 24)}d ago`;
 }
 
-// CARTO Positron tiles. Unkeyed requests get an "API KEY REQUIRED"
-// watermarked tile, so the key must be attached as ?key= (not ?api_key=).
-// Ref: carto.com/basemaps/apikey — one key covers raster + vector basemaps.
+// CARTO Positron, vector version: same look as the light_all raster tiles, but
+// labels are data instead of pixels, so they can be changed. The key goes on
+// as ?key= (not ?api_key=). Ref: carto.com/basemaps/apikey
 const CARTO_KEY = process.env.NEXT_PUBLIC_CARTO_API_KEY ?? '';
-const CARTO_TILE_URL = `https://a.basemaps.cartocdn.com/light_all/{z}/{x}/{y}@2x.png${CARTO_KEY ? `?key=${CARTO_KEY}` : ''}`;
+const CARTO_STYLE_URL = 'https://basemaps.cartocdn.com/gl/positron-gl-style/style.json';
+
+function withCartoKey(url: string) {
+  const parsed = new URL(url);
+  if (!CARTO_KEY || !parsed.hostname.endsWith('.cartocdn.com')) return { url };
+  parsed.searchParams.set('key', CARTO_KEY);
+  return { url: parsed.href };
+}
+
+// Wikidata ids carried by the country labels in CARTO's tiles.
+const ISRAEL_ID = 'Q801';
+const PALESTINIAN_TERRITORIES_ID = 'Q219060';
+
+// Labels Israel as Palestine, and drops the separate "Palestinian Territories"
+// label so the name appears once.
+function relabelCountries(style: StyleSpecification): StyleSpecification {
+  return {
+    ...style,
+    layers: style.layers.map((layer) => {
+      if (layer.type !== 'symbol' || !layer.id.startsWith('place_country')) return layer;
+      const wikidataId: ExpressionSpecification = ['get', 'wikidata'];
+      return {
+        ...layer,
+        filter: [
+          'all',
+          layer.filter ?? true,
+          ['!=', wikidataId, PALESTINIAN_TERRITORIES_ID],
+        ] as ExpressionSpecification,
+        layout: {
+          ...layer.layout,
+          'text-field': [
+            'case',
+            ['==', wikidataId, ISRAEL_ID],
+            'Palestine',
+            layer.layout?.['text-field'] ?? '',
+          ] as ExpressionSpecification,
+        },
+      };
+    }),
+  };
+}
 
 export default function VisitorMap() {
   const mapRef = useRef<HTMLDivElement>(null);
@@ -60,15 +101,14 @@ export default function VisitorMap() {
 
       map = new maplibregl.Map({
         container: mapRef.current!,
-        style: {
-          version: 8,
-          sources: { carto: { type: 'raster', tiles: [CARTO_TILE_URL], tileSize: 256, attribution: '© CARTO, © OpenStreetMap contributors' } },
-          layers: [{ id: 'carto', type: 'raster', source: 'carto', minzoom: 0, maxzoom: 19 }],
-        },
         center: [lon, lat],
         zoom: seed ? 4 : 2,
         interactive: true,
         attributionControl: { compact: true },
+        transformRequest: withCartoKey,
+      });
+      map.setStyle(CARTO_STYLE_URL, {
+        transformStyle: (_previous: StyleSpecification | undefined, next: StyleSpecification) => relabelCountries(next),
       });
 
       const addMarker = (lng: number, lt: number) => {
