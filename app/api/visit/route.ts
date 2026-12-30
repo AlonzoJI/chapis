@@ -9,21 +9,22 @@ const redis = new Redis({
 const COUNT_KEY = 'chapis_visitor_count';
 const LAST_KEY = 'chapis_last_visitor';
 
-type Visitor = { city: string; country: string; lat: number; lon: number; ts: number };
+type Visitor = { city: string; region?: string; country: string; lat: number; lon: number; ts: number };
 
 function sanitize(input: unknown): Visitor | null {
   if (!input || typeof input !== 'object') return null;
   const v = input as Record<string, unknown>;
   const city = typeof v.city === 'string' ? v.city.slice(0, 80) : null;
+  const region = typeof v.region === 'string' ? v.region.slice(0, 80) : undefined;
   const country = typeof v.country === 'string' ? v.country.slice(0, 8) : null;
   const lat = typeof v.lat === 'number' && isFinite(v.lat) ? v.lat : null;
   const lon = typeof v.lon === 'number' && isFinite(v.lon) ? v.lon : null;
   if (city === null || country === null || lat === null || lon === null) return null;
   if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-  return { city, country, lat, lon, ts: Date.now() };
+  return { city, region, country, lat, lon, ts: Date.now() };
 }
 
-// POST body: { city, country, lat, lon }
+// POST body: { city, region?, country, lat, lon }
 // Atomically swaps the stored "last visitor" with the incoming one and returns
 // the previous value (whoever visited just before you) plus the visitor count.
 export async function POST(req: Request) {

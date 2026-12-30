@@ -10,7 +10,8 @@ import styles from './VisitorMap.module.css';
 // visited just before you. First-ever visitor falls back to their own
 // location so the map is never empty.
 
-type Visitor = { city: string; country: string; lat: number; lon: number; ts: number };
+// region is missing on visits stored before it was collected.
+type Visitor = { city: string; region?: string; country: string; lat: number; lon: number; ts: number };
 
 function timeAgo(ts: number) {
   const s = Math.floor((Date.now() - ts) / 1000);
@@ -22,6 +23,26 @@ function timeAgo(ts: number) {
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
 }
+
+// Country codes whose displayed name differs from the browser's default.
+const COUNTRY_NAMES: Record<string, string> = { IL: 'Palestine', PS: 'Palestine' };
+
+function countryName(code: string) {
+  if (COUNTRY_NAMES[code]) return COUNTRY_NAMES[code];
+  try {
+    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) ?? code;
+  } catch {
+    return code; // '??' when the lookup had no country
+  }
+}
+
+function placeName({ city, region, country }: Visitor) {
+  return [city, region !== city && region, countryName(country)].filter(Boolean).join(', ');
+}
+
+// City level. IP lookups are only accurate to about a city, so zooming in
+// further would point at a street the visitor probably isn't on.
+const VISITOR_ZOOM = 8;
 
 // CARTO Positron, vector version: same look as the light_all raster tiles, but
 // labels are data instead of pixels, so they can be changed. The key goes on
@@ -102,7 +123,7 @@ export default function VisitorMap() {
       map = new maplibregl.Map({
         container: mapRef.current!,
         center: [lon, lat],
-        zoom: seed ? 4 : 2,
+        zoom: seed ? VISITOR_ZOOM : 2,
         interactive: true,
         attributionControl: { compact: true },
         transformRequest: withCartoKey,
@@ -128,6 +149,7 @@ export default function VisitorMap() {
 
         const me: Omit<Visitor, 'ts'> = {
           city: d.city || d.region || 'Unknown',
+          region: d.region || undefined,
           country: d.country_code || '??',
           lat: d.latitude,
           lon: d.longitude,
@@ -148,7 +170,7 @@ export default function VisitorMap() {
         // If the server-returned previous visitor differs from our seed (or
         // there was no seed), reposition the map.
         if (!seed || seed.lat !== display.lat || seed.lon !== display.lon) {
-          map.flyTo({ center: [display.lon, display.lat], zoom: 4, duration: seed ? 1200 : 0 });
+          map.flyTo({ center: [display.lon, display.lat], zoom: VISITOR_ZOOM, duration: seed ? 1200 : 0 });
           map.once('idle', () => addMarker(display.lon, display.lat));
         }
       } catch {}
@@ -160,8 +182,8 @@ export default function VisitorMap() {
 
   const statusLabel = previous
     ? (isSelf
-        ? <>You’re the first here · {previous.city}, {previous.country}</>
-        : <>{timeAgo(previous.ts)} · {previous.city}, {previous.country}</>)
+        ? <>You’re the first here · {placeName(previous)}</>
+        : <>{timeAgo(previous.ts)} · {placeName(previous)}</>)
     : 'Loading…';
 
   return (
