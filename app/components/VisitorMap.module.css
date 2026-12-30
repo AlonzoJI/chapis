@@ -52,6 +52,21 @@
 }
 
 @media (max-width: 560px) {
+  .status {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .label {
+    max-width: calc(100% - 14px);
+    white-space: normal;
+  }
+  .count {
+    flex-basis: 100%;
+    text-align: center;
+  }
+  .count::before {
+    content: none;
+  }
   .map {
     height: 300px;
   }
