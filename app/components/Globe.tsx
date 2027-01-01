@@ -74,6 +74,9 @@ type GlobeProps = {
   label: string;
 };
 
+/** x and y are where the pointer is on the page; dx and dy are how far it moved. */
+type Gesture = { x: number; y: number; dx: number; dy: number; factor: number };
+
 const INITIAL_POSE: Pose = { center: [0, 15], unroll: 0, zoom: 1 };
 
 /** Wireframe globe that turns to face `point`, can be dragged, and unrolls into a map. */
@@ -92,7 +95,7 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   const targetRef = useRef(INITIAL_POSE);
   const frameRef = useRef(0);
   const hasFacedPointRef = useRef(false);
-  const dragRef = useRef<{ x: number; y: number; center: Pose['center'] } | null>(null);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
   const [inView, setInView] = useState(false);
 
   const lat = point?.lat;
@@ -127,19 +130,46 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     return () => observer.disconnect();
   }, [draw]);
 
+  const prepareForZoom = useCallback((zoom: number) => {
+    svgRef.current?.toggleAttribute('data-zoomed', zoom > 1);
+    zoomInRef.current?.setAttribute('aria-disabled', String(zoom >= MAX_ZOOM));
+    zoomOutRef.current?.setAttribute('aria-disabled', String(zoom <= 1));
+    if (zoom >= DETAIL_ZOOM && !detailedOutlines) {
+      // If the download fails, the simpler outlines stay.
+      loadDetailedOutlines().then(draw, () => {});
+    }
+  }, [draw]);
+
+  /** Moves and zooms right away, keeping the spot under (x, y) where it is. */
+  const applyGesture = useCallback((gesture: Gesture) => {
+    const svg = svgRef.current!;
+    const pose = poseRef.current;
+    // Stopping mid-unroll would leave the map half open.
+    if (pose.unroll !== targetRef.current.unroll) return;
+    cancelAnimationFrame(frameRef.current);
+
+    const box = svg.getBoundingClientRect();
+    const fromMiddleX = gesture.x - box.left - box.width / 2;
+    const fromMiddleY = gesture.y - box.top - box.height / 2;
+    const zoom = clampZoom(pose.zoom * gesture.factor);
+    const degreesPerPixel = 180 / (Math.PI * projection.scale());
+    const gained = degreesPerPixel * (1 - pose.zoom / zoom);
+    const center: Pose['center'] = [
+      pose.center[0] - gesture.dx * degreesPerPixel + fromMiddleX * gained,
+      pose.center[1] + gesture.dy * degreesPerPixel - fromMiddleY * gained,
+    ];
+    poseRef.current = withClampedCenter({ ...pose, center, zoom }, svg);
+    targetRef.current = poseRef.current;
+    prepareForZoom(zoom);
+    draw();
+  }, [draw, prepareForZoom]);
+
   const moveTo = useCallback((next: Pose, duration: number) => {
     cancelAnimationFrame(frameRef.current);
     const svg = svgRef.current!;
     const target = withClampedCenter(next, svg);
     targetRef.current = target;
-    svg.toggleAttribute('data-zoomed', target.zoom > 1);
-    zoomInRef.current?.setAttribute('aria-disabled', String(target.zoom >= MAX_ZOOM));
-    zoomOutRef.current?.setAttribute('aria-disabled', String(target.zoom <= 1));
-
-    if (target.zoom >= DETAIL_ZOOM && !detailedOutlines) {
-      // If the download fails, the simpler outlines stay.
-      loadDetailedOutlines().then(draw, () => {});
-    }
+    prepareForZoom(target.zoom);
 
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       poseRef.current = target;
@@ -164,7 +194,22 @@ export default function Globe({ point, flat, label }: GlobeProps) {
       if (progress < 1) frameRef.current = requestAnimationFrame(step);
     };
     frameRef.current = requestAnimationFrame(step);
-  }, [draw]);
+  }, [draw, prepareForZoom]);
+
+  // A trackpad pinch arrives as a wheel event with ctrlKey set. Plain scrolling
+  // is left alone so the page still moves. React's onWheel cannot preventDefault.
+  useEffect(() => {
+    const svg = svgRef.current!;
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      // Mouse wheels jump by 100 or more at once; trackpads send small steps.
+      const amount = Math.max(-25, Math.min(25, event.deltaY));
+      applyGesture({ x: event.clientX, y: event.clientY, dx: 0, dy: 0, factor: Math.exp(-amount / 100) });
+    };
+    svg.addEventListener('wheel', onWheel, { passive: false });
+    return () => svg.removeEventListener('wheel', onWheel);
+  }, [applyGesture]);
 
   // Wait until the globe is on screen, so the turn is seen.
   useEffect(() => {
@@ -212,20 +257,15 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     if (event.button !== 0 || poseRef.current.unroll !== targetRef.current.unroll) return;
     cancelAnimationFrame(frameRef.current);
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, y: event.clientY, center: poseRef.current.center };
+    dragRef.current = { x: event.clientX, y: event.clientY };
   }
 
   function drag(event: PointerEvent<SVGSVGElement>) {
-    const start = dragRef.current;
-    if (!start) return;
-    const degreesPerPixel = 180 / (Math.PI * projection.scale());
-    const center: Pose['center'] = [
-      start.center[0] - (event.clientX - start.x) * degreesPerPixel,
-      start.center[1] + (event.clientY - start.y) * degreesPerPixel,
-    ];
-    poseRef.current = withClampedCenter({ ...poseRef.current, center }, event.currentTarget);
-    targetRef.current = poseRef.current;
-    draw();
+    const last = dragRef.current;
+    if (!last) return;
+    const { clientX: x, clientY: y } = event;
+    applyGesture({ x, y, dx: x - last.x, dy: y - last.y, factor: 1 });
+    dragRef.current = { x, y };
   }
 
   function endDrag() {
