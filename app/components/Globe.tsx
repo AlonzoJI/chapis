@@ -318,8 +318,8 @@ export default function Globe({ point, flat, label }: GlobeProps) {
         </g>
       </svg>
       <div className={styles.zoom}>
-        <button ref={zoomInRef} type="button" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>+</button>
         <button ref={zoomOutRef} type="button" aria-label="Zoom out" aria-disabled onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
+        <button ref={zoomInRef} type="button" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>+</button>
       </div>
     </div>
   );
