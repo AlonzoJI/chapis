@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
+import siteStyles from '@/app/site.module.css';
 import styles from './VisitorMap.module.css';
 
 // Loaded separately so the country outlines stay out of the main bundle.
@@ -48,6 +49,7 @@ export default function VisitorMap() {
   // the current visitor's own coordinates because no prior visitor exists.
   const [previous, setPrevious] = useState<Visitor | null>(null);
   const [isSelf, setIsSelf] = useState(false);
+  const [isFlat, setIsFlat] = useState(false);
   const [count, setCount] = useState<number | null>(null);
 
   useEffect(() => {
@@ -108,9 +110,14 @@ export default function VisitorMap() {
       <div className={styles.globe}>
         <Globe
           point={previous}
-          flat={false}
-          label={`Globe${previous ? ` with a marker on ${placeName(previous)}` : ''}`}
+          flat={isFlat}
+          label={`${isFlat ? 'World map' : 'Globe'}${previous ? ` with a marker on ${placeName(previous)}` : ''}`}
         />
+      </div>
+      <div className={styles.actions}>
+        <button type="button" className={siteStyles.moreButton} onClick={() => setIsFlat(flat => !flat)}>
+          {isFlat ? 'roll into globe' : 'unroll globe'}
+        </button>
       </div>
     </div>
   );
