@@ -5,18 +5,17 @@ import { type PointerEvent, useCallback, useEffect, useRef, useState } from 'rea
 import { mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import world from 'world-atlas/countries-110m.json';
-import { createUnrollProjection, withShortSegments } from '@/app/lib/unrollProjection';
+import { clampLatitude, createUnrollProjection, type View, withShortSegments } from '@/app/lib/unrollProjection';
 import styles from './Globe.module.css';
 
 export type GlobePoint = { lat: number; lon: number };
-type Rotation = [lambda: number, phi: number];
+/** What the globe shows, apart from the size it is drawn at. */
+type Pose = Pick<View, 'center' | 'unroll' | 'zoom'>;
 
 const PADDING = 4;
 const TURN_MS = 2000;
 // How far away the globe starts before it first turns to the visitor.
 const SPIN_IN_DEGREES = 110;
-// Tilting further than this makes it hard to tell which part of the world is up.
-const MAX_TILT = 40;
 
 const topology = world as unknown as Topology<{ countries: GeometryCollection }>;
 const COUNTRIES = topology.objects.countries;
@@ -34,7 +33,13 @@ const borders = withShortSegments(mesh(
 const { projection, setView, outline } = createUnrollProjection();
 const path = geoPath(projection).digits(1);
 
-const clampTilt = (degrees: number) => Math.max(-MAX_TILT, Math.min(MAX_TILT, degrees));
+const boxOf = (svg: SVGSVGElement) => ({ width: svg.clientWidth, height: svg.clientHeight, padding: PADDING });
+
+function withClampedCenter(pose: Pose, svg: SVGSVGElement): Pose {
+  const [lon, lat] = pose.center;
+  return { ...pose, center: [lon, clampLatitude(lat, { ...boxOf(svg), ...pose })] };
+}
+
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 /** The same turn expressed as -180 to 180, so the globe takes the short way round. */
 const shortestTurn = (degrees: number) => ((((degrees + 180) % 360) + 360) % 360) - 180;
@@ -46,6 +51,8 @@ type GlobeProps = {
   label: string;
 };
 
+const INITIAL_POSE: Pose = { center: [0, 15], unroll: 0, zoom: 1 };
+
 /** Wireframe globe that turns to face `point`, can be dragged, and unrolls into a map. */
 export default function Globe({ point, flat, label }: GlobeProps) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -55,11 +62,12 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   const coastRef = useRef<SVGPathElement>(null);
   const markerRef = useRef<SVGGElement>(null);
 
-  const rotationRef = useRef<Rotation>([0, -15]);
-  const unrollRef = useRef(0);
+  const poseRef = useRef(INITIAL_POSE);
+  // Where the current turn ends. The same as poseRef when nothing is moving.
+  const targetRef = useRef(INITIAL_POSE);
   const frameRef = useRef(0);
   const hasFacedPointRef = useRef(false);
-  const dragRef = useRef<{ x: number; y: number; rotation: Rotation } | null>(null);
+  const dragRef = useRef<{ x: number; y: number; center: Pose['center'] } | null>(null);
   const [inView, setInView] = useState(false);
 
   const lat = point?.lat;
@@ -69,9 +77,9 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   const draw = useCallback(() => {
     const svg = svgRef.current;
     if (!svg || !svg.clientWidth) return;
-    const { clientWidth: width, clientHeight: height } = svg;
-    setView({ width, height, padding: PADDING, rotation: rotationRef.current, unroll: unrollRef.current });
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    const box = boxOf(svg);
+    setView({ ...box, ...poseRef.current });
+    svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
     outlineRef.current?.setAttribute('d', outline());
     graticuleRef.current?.setAttribute('d', path(graticule) ?? '');
     bordersRef.current?.setAttribute('d', path(borders) ?? '');
@@ -92,6 +100,36 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     return () => observer.disconnect();
   }, [draw]);
 
+  const moveTo = useCallback((next: Pose, duration: number) => {
+    cancelAnimationFrame(frameRef.current);
+    const target = withClampedCenter(next, svgRef.current!);
+    targetRef.current = target;
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      poseRef.current = target;
+      draw();
+      return;
+    }
+
+    const from = poseRef.current;
+    const turn = shortestTurn(target.center[0] - from.center[0]);
+    const startedAt = performance.now();
+    const step = (now: number) => {
+      const progress = Math.min(1, Math.max(0, (now - startedAt) / duration));
+      const eased = easeInOut(progress);
+      const between = (a: number, b: number) => a + (b - a) * eased;
+      poseRef.current = progress === 1 ? target : {
+        center: [from.center[0] + turn * eased, between(from.center[1], target.center[1])],
+        unroll: between(from.unroll, target.unroll),
+        // Multiplying, not adding, is what makes a zoom look steady.
+        zoom: from.zoom * (target.zoom / from.zoom) ** eased,
+      };
+      draw();
+      if (progress < 1) frameRef.current = requestAnimationFrame(step);
+    };
+    frameRef.current = requestAnimationFrame(step);
+  }, [draw]);
+
   // Wait until the globe is on screen, so the turn is seen.
   useEffect(() => {
     const observer = new IntersectionObserver(
@@ -108,62 +146,40 @@ export default function Globe({ point, flat, label }: GlobeProps) {
 
   useEffect(() => {
     const hasPoint = lat !== undefined && lon !== undefined;
-    const facing: Rotation = hasPoint ? [-lon, clampTilt(-lat)] : rotationRef.current;
+    const facing: Pose['center'] = hasPoint ? [lon, lat] : poseRef.current.center;
     // The flat map uses the familiar layout, with Greenwich in the middle.
-    const target: Rotation = flat ? [0, 0] : facing;
-    const targetUnroll = flat ? 1 : 0;
+    const target: Pose = { center: flat ? [0, 0] : facing, unroll: flat ? 1 : 0, zoom: 1 };
 
     if (hasPoint && !flat && !hasFacedPointRef.current) {
-      rotationRef.current = [target[0] - SPIN_IN_DEGREES, target[1]];
+      const start: Pose = { ...target, center: [lon + SPIN_IN_DEGREES, lat] };
+      poseRef.current = withClampedCenter(start, svgRef.current!);
     }
-
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      rotationRef.current = target;
-      unrollRef.current = targetUnroll;
-      if (hasPoint) hasFacedPointRef.current = true;
-      draw();
-      return;
-    }
-
     draw();
     if (!inView) return;
 
     if (hasPoint) hasFacedPointRef.current = true;
-    const from = rotationRef.current;
-    const fromUnroll = unrollRef.current;
-    const turn = shortestTurn(target[0] - from[0]);
-    const tilt = target[1] - from[1];
-    const startedAt = performance.now();
-
-    const step = (now: number) => {
-      const progress = Math.min(1, Math.max(0, (now - startedAt) / TURN_MS));
-      const eased = easeInOut(progress);
-      rotationRef.current = [from[0] + turn * eased, from[1] + tilt * eased];
-      unrollRef.current = fromUnroll + (targetUnroll - fromUnroll) * eased;
-      draw();
-      if (progress < 1) frameRef.current = requestAnimationFrame(step);
-    };
-    frameRef.current = requestAnimationFrame(step);
+    moveTo(target, TURN_MS);
     return () => cancelAnimationFrame(frameRef.current);
-  }, [draw, flat, inView, lat, lon]);
+  }, [draw, flat, inView, lat, lon, moveTo]);
 
   function startDrag(event: PointerEvent<SVGSVGElement>) {
     // A drag stops the current turn, which mid-unroll would leave it half open.
-    if (event.button !== 0 || unrollRef.current !== (flat ? 1 : 0)) return;
+    if (event.button !== 0 || poseRef.current.unroll !== targetRef.current.unroll) return;
     cancelAnimationFrame(frameRef.current);
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, y: event.clientY, rotation: rotationRef.current };
+    dragRef.current = { x: event.clientX, y: event.clientY, center: poseRef.current.center };
   }
 
   function drag(event: PointerEvent<SVGSVGElement>) {
     const start = dragRef.current;
     if (!start) return;
     const degreesPerPixel = 180 / (Math.PI * projection.scale());
-    rotationRef.current = [
-      start.rotation[0] + (event.clientX - start.x) * degreesPerPixel,
-      // Tilting a flat map only skews it, so that one slides sideways.
-      flat ? 0 : clampTilt(start.rotation[1] - (event.clientY - start.y) * degreesPerPixel),
+    const center: Pose['center'] = [
+      start.center[0] - (event.clientX - start.x) * degreesPerPixel,
+      start.center[1] + (event.clientY - start.y) * degreesPerPixel,
     ];
+    poseRef.current = withClampedCenter({ ...poseRef.current, center }, event.currentTarget);
+    targetRef.current = poseRef.current;
     draw();
   }
 

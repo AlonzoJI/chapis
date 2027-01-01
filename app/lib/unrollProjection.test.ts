@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { geoEquirectangular, geoGraticule10, geoOrthographic, geoPath } from 'd3-geo';
-import { createUnrollProjection, withShortSegments } from './unrollProjection.ts';
+import { clampLatitude, createUnrollProjection, withShortSegments } from './unrollProjection.ts';
 
 const BOX = { width: 552, height: 360, padding: 4 };
 const PLACES: [number, number][] = [[-83, 40], [0, 0], [-60, -30], [-120, 65]];
@@ -14,7 +14,7 @@ function assertClose(actual: [number, number] | null, expected: [number, number]
 
 test('rolled up, it matches an orthographic globe', () => {
   const { projection, setView } = createUnrollProjection();
-  setView({ ...BOX, rotation: [83, -40], unroll: 0 });
+  setView({ ...BOX, center: [-83, 40], unroll: 0, zoom: 1 });
   const globe = geoOrthographic().rotate([83, -40]).translate([276, 180]).scale(176);
   for (const place of PLACES) assertClose(projection(place), globe(place));
 });
@@ -22,7 +22,7 @@ test('rolled up, it matches an orthographic globe', () => {
 test('rolled up, grid lines are cut off at the same place as on an orthographic globe', () => {
   const { projection, setView } = createUnrollProjection();
   for (const rotation of [[83, -40], [-13, 22], [-140, 35]] as [number, number][]) {
-    setView({ ...BOX, rotation, unroll: 0 });
+    setView({ ...BOX, center: [-rotation[0], -rotation[1]], unroll: 0, zoom: 1 });
     const globe = geoOrthographic().rotate(rotation).translate([276, 180]).scale(176).clipAngle(90);
     const expected = geoPath(globe).measure(geoGraticule10());
     const actual = geoPath(projection).measure(withShortSegments(geoGraticule10()));
@@ -32,7 +32,7 @@ test('rolled up, grid lines are cut off at the same place as on an orthographic 
 
 test('unrolled, it matches an equirectangular map that fills the width', () => {
   const { projection, setView } = createUnrollProjection();
-  setView({ ...BOX, rotation: [0, 0], unroll: 1 });
+  setView({ ...BOX, center: [0, 0], unroll: 1, zoom: 1 });
   const map = geoEquirectangular().translate([276, 180]).scale(272 / Math.PI);
   for (const place of PLACES) assertClose(projection(place), map(place));
 });
@@ -41,11 +41,36 @@ test('the drawing stays inside the box at every stage', () => {
   const { projection, setView, outline } = createUnrollProjection();
   for (const box of [BOX, { width: 342, height: 342, padding: 4 }]) {
     for (let unroll = 0; unroll <= 1; unroll += 0.05) {
-      setView({ ...box, rotation: [83 * (1 - unroll), -40 * (1 - unroll)], unroll });
+      setView({ ...box, center: [-83 * (1 - unroll), 40 * (1 - unroll)], unroll, zoom: 1 });
       const [[left, top], [right, bottom]] = geoPath(projection).bounds(geoGraticule10());
       assert.ok(left >= 3 && top >= 3, `unroll ${unroll}`);
       assert.ok(right <= box.width - 3 && bottom <= box.height - 3, `unroll ${unroll}`);
       assert.doesNotMatch(outline(), /NaN|Infinity/);
     }
   }
+});
+
+test('the centre stays in the middle of the box when zoomed in', () => {
+  const { projection, setView } = createUnrollProjection();
+  for (const unroll of [0, 1]) {
+    for (const zoom of [3, 8]) {
+      setView({ ...BOX, center: [-83, 40], unroll, zoom });
+      assertClose(projection([-83, 40]), [276, 180]);
+    }
+  }
+});
+
+test('a flat map never shows space past its top edge', () => {
+  const { projection, setView } = createUnrollProjection();
+  assert.equal(clampLatitude(60, { ...BOX, unroll: 1, zoom: 1 }), 0);
+  for (const zoom of [2, 4, 8]) {
+    const lat = clampLatitude(90, { ...BOX, unroll: 1, zoom });
+    setView({ ...BOX, center: [0, lat], unroll: 1, zoom });
+    assertClose(projection([0, 90]), [276, BOX.padding]);
+  }
+});
+
+test('a globe tilts to the poles only once zoomed in', () => {
+  assert.equal(clampLatitude(90, { ...BOX, unroll: 0, zoom: 1 }), 40);
+  assert.equal(clampLatitude(-90, { ...BOX, unroll: 0, zoom: 2 }), -90);
 });
