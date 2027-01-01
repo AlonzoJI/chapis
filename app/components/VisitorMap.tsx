@@ -2,6 +2,7 @@
 
 import dynamic from 'next/dynamic';
 import { useEffect, useState } from 'react';
+import { countryName } from '@/app/lib/countries';
 import siteStyles from '@/app/site.module.css';
 import styles from './VisitorMap.module.css';
 
@@ -26,18 +27,6 @@ function timeAgo(ts: number) {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
-}
-
-// Country codes whose displayed name differs from the browser's default.
-const COUNTRY_NAMES: Record<string, string> = { IL: 'Palestine', PS: 'Palestine' };
-
-function countryName(code: string) {
-  if (COUNTRY_NAMES[code]) return COUNTRY_NAMES[code];
-  try {
-    return new Intl.DisplayNames(['en'], { type: 'region' }).of(code) ?? code;
-  } catch {
-    return code; // '??' when the lookup had no country
-  }
 }
 
 function placeName({ city, region, country }: Visitor) {

@@ -74,3 +74,17 @@ test('a globe tilts to the poles only once zoomed in', () => {
   assert.equal(clampLatitude(90, { ...BOX, unroll: 0, zoom: 1 }), 40);
   assert.equal(clampLatitude(-90, { ...BOX, unroll: 0, zoom: 2 }), -90);
 });
+
+test('a spot in the box leads back to the place drawn there', () => {
+  const { projection, setView, placeAt } = createUnrollProjection();
+  for (const unroll of [0, 0.5, 1]) {
+    for (const zoom of [1, 8]) {
+      setView({ width: 552, height: 360, padding: 4, center: [35, 30], unroll, zoom });
+      const [x, y] = projection([37, 32])!;
+      const [lon, lat] = placeAt(x, y)!;
+      assert.ok(Math.abs(lon - 37) < 1e-4 && Math.abs(lat - 32) < 1e-4, `${unroll} ${zoom}: ${lon}, ${lat}`);
+    }
+    setView({ width: 552, height: 360, padding: 4, center: [0, 0], unroll, zoom: 1 });
+    assert.equal(placeAt(1, 1), null);
+  }
+});

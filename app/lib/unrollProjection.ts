@@ -80,6 +80,11 @@ export function createUnrollProjection() {
     (Math.cos(phi * curvature) * Math.sin(lambda * curvature)) / curvature,
     Math.sin(phi * curvature) / curvature,
   ];
+  // Gives NaN for anything off the edge of the globe.
+  raw.invert = (x: number, y: number): [number, number] => {
+    const phi = Math.asin(y * curvature) / curvature;
+    return [Math.asin((x * curvature) / Math.cos(phi * curvature)) / curvature, phi];
+  };
   const projection = geoProjection(raw);
 
   // A globe looks at another latitude by tilting. A flat map would skew if it
@@ -96,6 +101,15 @@ export function createUnrollProjection() {
 
   return {
     projection,
+
+    /** The place drawn at a spot in the box, or null when there is none. */
+    placeAt(x: number, y: number): [lon: number, lat: number] | null {
+      const place = projection.invert?.([x, y]);
+      if (!place || place.some(Number.isNaN)) return null;
+      // Past the edge of the flat map, longitude wraps round to somewhere else.
+      const drawn = projection(place);
+      return drawn && Math.hypot(drawn[0] - x, drawn[1] - y) < 1 ? place : null;
+    },
 
     /** At zoom 1 the drawing fills the box at every stage of the unroll. */
     setView(next: View) {

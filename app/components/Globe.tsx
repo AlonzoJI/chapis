@@ -3,10 +3,11 @@
 import { geoGraticule10, geoPath } from 'd3-geo';
 import { type PointerEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { mesh } from 'topojson-client';
-import type { GeometryCollection, Topology } from 'topojson-specification';
 import world from 'world-atlas/countries-110m.json';
+import { createCountryFinder, type WorldTopology } from '@/app/lib/countries';
 import { splitIntoPieces } from '@/app/lib/outlines';
 import { clampLatitude, createUnrollProjection, type View, withShortSegments } from '@/app/lib/unrollProjection';
+import FlagBurst, { type Burst, createBurst } from './FlagBurst';
 import styles from './Globe.module.css';
 
 export type GlobePoint = { lat: number; lon: number };
@@ -24,8 +25,16 @@ const SPIN_IN_DEGREES = 110;
 // Sharper outlines are a larger download, so they load the first time someone zooms in this far.
 const DETAIL_ZOOM = 3;
 
-function toOutlines(topoJson: unknown) {
-  const topology = topoJson as Topology<{ countries: GeometryCollection }>;
+// Tapping one country this many times in a row brings up its flag.
+const TAPS_FOR_FLAG = 3;
+const MAX_TAP_GAP_MS = 1200;
+// A finger that moves further than this is dragging.
+const MAX_TAP_MOVE = 8;
+// Small countries are hard to hit, so a tap in the sea looks this many pixels around it.
+const NEARBY = [6, 12];
+const MARKER_REACH = 11;
+
+function toOutlines(topology: WorldTopology) {
   const { countries } = topology.objects;
   const coast = mesh(topology, countries, (a, b) => a === b);
   const borders = mesh(topology, countries, (a, b) => a !== b);
@@ -36,16 +45,33 @@ function toOutlines(topoJson: unknown) {
 }
 
 const graticule = withShortSegments(geoGraticule10());
-const simpleOutlines = toOutlines(world);
+const simpleOutlines = toOutlines(world as unknown as WorldTopology);
 let detailedOutlines: typeof simpleOutlines | null = null;
+let findCountry: ReturnType<typeof createCountryFinder> | null = null;
 
 async function loadDetailedOutlines() {
   const { default: detailedWorld } = await import('world-atlas/countries-50m.json');
-  detailedOutlines ??= toOutlines(detailedWorld);
+  detailedOutlines ??= toOutlines(detailedWorld as unknown as WorldTopology);
 }
 
-const { projection, setView, visibleCap, outline } = createUnrollProjection();
+/** The simple outlines leave out small countries, so this needs the detailed ones. */
+async function loadCountryFinder() {
+  const { default: detailedWorld } = await import('world-atlas/countries-50m.json');
+  return (findCountry ??= createCountryFinder(detailedWorld as unknown as WorldTopology));
+}
+
+const { projection, setView, placeAt, visibleCap, outline } = createUnrollProjection();
 const path = geoPath(projection).digits(1);
+
+/** The places at and around a spot in the box, nearest first. */
+function placesNear(x: number, y: number) {
+  const around = NEARBY.flatMap(distance =>
+    Array.from({ length: 8 }, (_, step) => {
+      const angle = (step * Math.PI) / 4;
+      return placeAt(x + distance * Math.cos(angle), y + distance * Math.sin(angle));
+    }));
+  return [placeAt(x, y), ...around].filter(place => place !== null);
+}
 
 const boxOf = (svg: SVGSVGElement) => ({ width: svg.clientWidth, height: svg.clientHeight, padding: PADDING });
 
@@ -97,6 +123,11 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   const hasFacedPointRef = useRef(false);
   // Fingers or mouse currently held down: one drags, two pinch.
   const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  // Where a press began; null once it turns into a drag or a pinch.
+  const pressRef = useRef<{ x: number; y: number } | null>(null);
+  const tapsRef = useRef({ code: '', count: 0, at: 0 });
+  const burstIdRef = useRef(0);
+  const [burst, setBurst] = useState<Burst | null>(null);
   const [inView, setInView] = useState(false);
 
   const lat = point?.lat;
@@ -267,12 +298,16 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   function startPointer(event: PointerEvent<SVGSVGElement>) {
     if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const start = { x: event.clientX, y: event.clientY };
+    pointersRef.current.set(event.pointerId, start);
+    pressRef.current = pointersRef.current.size === 1 ? start : null;
   }
 
   function movePointer(event: PointerEvent<SVGSVGElement>) {
     const pointers = pointersRef.current;
     if (!pointers.has(event.pointerId)) return;
+    const press = pressRef.current;
+    if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) > MAX_TAP_MOVE) pressRef.current = null;
     const before = summarize([...pointers.values()]);
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     const after = summarize([...pointers.values()]);
@@ -287,6 +322,43 @@ export default function Globe({ point, flat, label }: GlobeProps) {
 
   function endPointer(event: PointerEvent<SVGSVGElement>) {
     pointersRef.current.delete(event.pointerId);
+    pressRef.current = null;
+  }
+
+  function releasePointer(event: PointerEvent<SVGSVGElement>) {
+    const wasTap = pressRef.current !== null;
+    endPointer(event);
+    if (!wasTap) return;
+    const box = event.currentTarget.getBoundingClientRect();
+    countTap(event.clientX - box.left, event.clientY - box.top, event.timeStamp);
+  }
+
+  async function countTap(x: number, y: number, at: number) {
+    // Work out the places now: the globe may have turned by the time the countries load.
+    const places = placesNear(x, y);
+    if (lat !== undefined && lon !== undefined && markerRef.current?.style.display !== 'none') {
+      const marker = projection([lon, lat]);
+      // The marker hides what is under it, so a tap on it means the visitor's own country.
+      if (marker && Math.hypot(marker[0] - x, marker[1] - y) <= MARKER_REACH) places.unshift([lon, lat]);
+    }
+    const find = findCountry ?? await loadCountryFinder().catch(() => null);
+    if (!find) return;
+
+    let code: string | undefined;
+    for (const place of places) {
+      code = find(place);
+      if (code) break;
+    }
+    const last = tapsRef.current;
+    const isRepeat = code === last.code && at - last.at <= MAX_TAP_GAP_MS;
+    const count = isRepeat ? last.count + 1 : 1;
+    const isEnough = code !== undefined && count >= TAPS_FOR_FLAG;
+    tapsRef.current = { code: code ?? '', count: isEnough ? 0 : count, at };
+    if (!code || !isEnough) return;
+    const id = ++burstIdRef.current;
+    const next = await createBurst(id, code).catch(() => null);
+    // A newer flag may have been asked for while this one loaded.
+    if (next && id === burstIdRef.current) setBurst(next);
   }
 
   return (
@@ -298,7 +370,7 @@ export default function Globe({ point, flat, label }: GlobeProps) {
         aria-label={label}
         onPointerDown={startPointer}
         onPointerMove={movePointer}
-        onPointerUp={endPointer}
+        onPointerUp={releasePointer}
         onPointerCancel={endPointer}
       >
         <path ref={outlineRef} className={styles.outline} />
@@ -310,6 +382,7 @@ export default function Globe({ point, flat, label }: GlobeProps) {
           <circle className={styles.marker} r={5} />
         </g>
       </svg>
+      {burst && <FlagBurst key={burst.id} burst={burst} onDone={() => setBurst(null)} />}
       <div className={styles.zoom}>
         <button ref={zoomOutRef} type="button" aria-label="Zoom out" aria-disabled onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
         <button ref={zoomInRef} type="button" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>+</button>
