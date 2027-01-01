@@ -37,18 +37,11 @@
   margin-right: 8px;
 }
 
-.map {
+.globe {
   width: 100%;
-  height: 340px;
-  border-radius: 8px;
-  overflow: hidden;
-  border: 1px solid var(--rule);
-  background: #ecebe6;
-}
-
-.widget :global(.maplibregl-ctrl-attrib) {
-  font-family: var(--font-mono) !important;
-  font-size: 9px !important;
+  aspect-ratio: 1;
+  max-height: 360px;
+  margin-top: 20px;
 }
 
 @media (max-width: 560px) {
@@ -66,8 +59,5 @@
   }
   .count::before {
     content: none;
-  }
-  .map {
-    height: 300px;
   }
 }
