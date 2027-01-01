@@ -77,6 +77,13 @@ type GlobeProps = {
 /** x and y are where the pointer is on the page; dx and dy are how far it moved. */
 type Gesture = { x: number; y: number; dx: number; dy: number; factor: number };
 
+/** The middle of the held pointers, and how far they are spread from it. */
+function summarize(pointers: { x: number; y: number }[]) {
+  const x = pointers.reduce((sum, pointer) => sum + pointer.x, 0) / pointers.length;
+  const y = pointers.reduce((sum, pointer) => sum + pointer.y, 0) / pointers.length;
+  return { x, y, spread: Math.hypot(pointers[0].x - x, pointers[0].y - y) };
+}
+
 const INITIAL_POSE: Pose = { center: [0, 15], unroll: 0, zoom: 1 };
 
 /** Wireframe globe that turns to face `point`, can be dragged, and unrolls into a map. */
@@ -95,7 +102,8 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   const targetRef = useRef(INITIAL_POSE);
   const frameRef = useRef(0);
   const hasFacedPointRef = useRef(false);
-  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  // Fingers or mouse currently held down: one drags, two pinch.
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
   const [inView, setInView] = useState(false);
 
   const lat = point?.lat;
@@ -207,8 +215,19 @@ export default function Globe({ point, flat, label }: GlobeProps) {
       const amount = Math.max(-25, Math.min(25, event.deltaY));
       applyGesture({ x: event.clientX, y: event.clientY, dx: 0, dy: 0, factor: Math.exp(-amount / 100) });
     };
-    svg.addEventListener('wheel', onWheel, { passive: false });
-    return () => svg.removeEventListener('wheel', onWheel);
+    // Two fingers belong to the globe; one finger may still scroll the page.
+    const onTouch = (event: TouchEvent) => {
+      if (event.touches.length > 1 && event.cancelable) event.preventDefault();
+    };
+    const options = { passive: false };
+    svg.addEventListener('wheel', onWheel, options);
+    svg.addEventListener('touchstart', onTouch, options);
+    svg.addEventListener('touchmove', onTouch, options);
+    return () => {
+      svg.removeEventListener('wheel', onWheel);
+      svg.removeEventListener('touchstart', onTouch);
+      svg.removeEventListener('touchmove', onTouch);
+    };
   }, [applyGesture]);
 
   // Wait until the globe is on screen, so the turn is seen.
@@ -252,24 +271,29 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     moveTo({ ...target, center: towardsVisitor ? [lon, lat] : target.center, zoom }, ZOOM_MS);
   }
 
-  function startDrag(event: PointerEvent<SVGSVGElement>) {
-    // A drag stops the current turn, which mid-unroll would leave it half open.
-    if (event.button !== 0 || poseRef.current.unroll !== targetRef.current.unroll) return;
-    cancelAnimationFrame(frameRef.current);
+  function startPointer(event: PointerEvent<SVGSVGElement>) {
+    if (event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { x: event.clientX, y: event.clientY };
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
   }
 
-  function drag(event: PointerEvent<SVGSVGElement>) {
-    const last = dragRef.current;
-    if (!last) return;
-    const { clientX: x, clientY: y } = event;
-    applyGesture({ x, y, dx: x - last.x, dy: y - last.y, factor: 1 });
-    dragRef.current = { x, y };
+  function movePointer(event: PointerEvent<SVGSVGElement>) {
+    const pointers = pointersRef.current;
+    if (!pointers.has(event.pointerId)) return;
+    const before = summarize([...pointers.values()]);
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    const after = summarize([...pointers.values()]);
+    applyGesture({
+      x: after.x,
+      y: after.y,
+      dx: after.x - before.x,
+      dy: after.y - before.y,
+      factor: before.spread > 0 ? after.spread / before.spread : 1,
+    });
   }
 
-  function endDrag() {
-    dragRef.current = null;
+  function endPointer(event: PointerEvent<SVGSVGElement>) {
+    pointersRef.current.delete(event.pointerId);
   }
 
   return (
@@ -279,10 +303,10 @@ export default function Globe({ point, flat, label }: GlobeProps) {
         className={styles.globe}
         role="img"
         aria-label={label}
-        onPointerDown={startDrag}
-        onPointerMove={drag}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
+        onPointerDown={startPointer}
+        onPointerMove={movePointer}
+        onPointerUp={endPointer}
+        onPointerCancel={endPointer}
       >
         <path ref={outlineRef} className={styles.outline} />
         <path ref={graticuleRef} className={styles.graticule} />
