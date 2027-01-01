@@ -1,5 +1,6 @@
 import { geoClipAntimeridian, geoClipRectangle, geoDistance, geoInterpolate, geoProjection } from 'd3-geo';
 import type { MultiLineString, Position } from 'geojson';
+import type { Cap } from './outlines';
 
 // A projection that flattens from a globe (unroll 0) to a world map (unroll 1).
 // Think of peeling a label off a ball: the surface is drawn on a larger and
@@ -115,6 +116,20 @@ export function createUnrollProjection() {
         .clipExtent([[-OVERSCAN, -OVERSCAN], [view.width + OVERSCAN, view.height + OVERSCAN]])
         .preclip(stream => geoClipAntimeridian(clipToVisible(stream)))
         .scale(scale);
+    },
+
+    /** A patch of the globe that covers everything in the box, and maybe a little more. */
+    visibleCap(): Cap {
+      const [lon, lat] = view.center;
+      const scale = projection.scale();
+      const slide = middleY(scale) - view.height / 2;
+      const isFlat = view.unroll === 1;
+      const reach = Math.hypot(view.width / 2 + OVERSCAN, view.height / 2 + OVERSCAN + (isFlat ? 0 : Math.abs(slide)));
+      const bend = (reach / scale) * curvature;
+      return {
+        center: [lon, isFlat ? toDegrees(slide / scale) : lat * (1 - view.unroll)],
+        radius: bend >= 1 ? Math.PI : Math.asin(bend) / curvature,
+      };
     },
 
     /** SVG path of the edge: a circle for the globe, a rectangle for the map. */
