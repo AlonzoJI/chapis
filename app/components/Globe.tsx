@@ -5,6 +5,7 @@ import { type PointerEvent, useCallback, useEffect, useRef, useState } from 'rea
 import { mesh } from 'topojson-client';
 import type { GeometryCollection, Topology } from 'topojson-specification';
 import world from 'world-atlas/countries-110m.json';
+import { splitIntoPieces } from '@/app/lib/outlines';
 import { clampLatitude, createUnrollProjection, type View, withShortSegments } from '@/app/lib/unrollProjection';
 import styles from './Globe.module.css';
 
@@ -20,20 +21,37 @@ const MAX_ZOOM = 8;
 // How far away the globe starts before it first turns to the visitor.
 const SPIN_IN_DEGREES = 110;
 
-const topology = world as unknown as Topology<{ countries: GeometryCollection }>;
-const COUNTRIES = topology.objects.countries;
+// Sharper outlines are a larger download, so they load the first time someone zooms in this far.
+const DETAIL_ZOOM = 3;
+
 // ISO numeric codes. The site names both places Palestine, so the line between them is left out.
 const DRAWN_AS_ONE = new Set(['376', '275']);
 
-const graticule = withShortSegments(geoGraticule10());
-const coastlines = withShortSegments(mesh(topology, COUNTRIES, (a, b) => a === b));
-const borders = withShortSegments(mesh(
-  topology,
-  COUNTRIES,
-  (a, b) => a !== b && !(DRAWN_AS_ONE.has(String(a.id)) && DRAWN_AS_ONE.has(String(b.id))),
-));
+function toOutlines(topoJson: unknown) {
+  const topology = topoJson as Topology<{ countries: GeometryCollection }>;
+  const { countries } = topology.objects;
+  const coast = mesh(topology, countries, (a, b) => a === b);
+  const borders = mesh(
+    topology,
+    countries,
+    (a, b) => a !== b && !(DRAWN_AS_ONE.has(String(a.id)) && DRAWN_AS_ONE.has(String(b.id))),
+  );
+  return {
+    coast: splitIntoPieces(withShortSegments(coast)),
+    borders: splitIntoPieces(withShortSegments(borders)),
+  };
+}
 
-const { projection, setView, outline } = createUnrollProjection();
+const graticule = withShortSegments(geoGraticule10());
+const simpleOutlines = toOutlines(world);
+let detailedOutlines: typeof simpleOutlines | null = null;
+
+async function loadDetailedOutlines() {
+  const { default: detailedWorld } = await import('world-atlas/countries-50m.json');
+  detailedOutlines ??= toOutlines(detailedWorld);
+}
+
+const { projection, setView, visibleCap, outline } = createUnrollProjection();
 const path = geoPath(projection).digits(1);
 
 const boxOf = (svg: SVGSVGElement) => ({ width: svg.clientWidth, height: svg.clientHeight, padding: PADDING });
@@ -87,17 +105,19 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     const box = boxOf(svg);
     setView({ ...box, ...poseRef.current });
     svg.setAttribute('viewBox', `0 0 ${box.width} ${box.height}`);
+    const outlines = (poseRef.current.zoom >= DETAIL_ZOOM && detailedOutlines) || simpleOutlines;
+    const visible = visibleCap();
     outlineRef.current?.setAttribute('d', outline());
     graticuleRef.current?.setAttribute('d', path(graticule) ?? '');
-    bordersRef.current?.setAttribute('d', path(borders) ?? '');
-    coastRef.current?.setAttribute('d', path(coastlines) ?? '');
+    bordersRef.current?.setAttribute('d', path(outlines.borders.touching(visible)) ?? '');
+    coastRef.current?.setAttribute('d', path(outlines.coast.touching(visible)) ?? '');
 
     const marker = markerRef.current;
     if (!marker || lat === undefined || lon === undefined) return;
     // A point on the far side is clipped away, which leaves its path empty.
-    const visible = path({ type: 'Point', coordinates: [lon, lat] }) !== null;
+    const inSight = path({ type: 'Point', coordinates: [lon, lat] }) !== null;
     const position = projection([lon, lat]);
-    marker.style.display = position && visible ? '' : 'none';
+    marker.style.display = position && inSight ? '' : 'none';
     if (position) marker.setAttribute('transform', `translate(${position[0]},${position[1]})`);
   }, [lat, lon]);
 
@@ -115,6 +135,11 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     svg.toggleAttribute('data-zoomed', target.zoom > 1);
     zoomInRef.current?.setAttribute('aria-disabled', String(target.zoom >= MAX_ZOOM));
     zoomOutRef.current?.setAttribute('aria-disabled', String(target.zoom <= 1));
+
+    if (target.zoom >= DETAIL_ZOOM && !detailedOutlines) {
+      // If the download fails, the simpler outlines stay.
+      loadDetailedOutlines().then(draw, () => {});
+    }
 
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       poseRef.current = target;
