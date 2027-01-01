@@ -1,0 +1,48 @@
+.globe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  /* Up and down swipes still scroll the page on phones. */
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.globe:active {
+  cursor: grabbing;
+}
+
+.outline,
+.graticule,
+.borders,
+.coast {
+  fill: none;
+  stroke-linejoin: round;
+}
+.outline {
+  stroke: var(--faint);
+  stroke-width: 0.8;
+}
+.graticule {
+  stroke: var(--rule);
+  stroke-width: 0.7;
+}
+.borders {
+  stroke: var(--faint);
+  stroke-width: 0.6;
+}
+.coast {
+  stroke: var(--muted);
+  stroke-width: 0.9;
+}
+
+/* Same green as the status dot above the globe. */
+.marker {
+  fill: #8aa65a;
+  stroke: var(--bg);
+  stroke-width: 1.5;
+}
+.halo {
+  fill: #8aa65a;
+  opacity: 0.3;
+}
