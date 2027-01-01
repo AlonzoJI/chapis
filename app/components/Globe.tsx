@@ -14,6 +14,9 @@ type Pose = Pick<View, 'center' | 'unroll' | 'zoom'>;
 
 const PADDING = 4;
 const TURN_MS = 2000;
+const ZOOM_MS = 500;
+const ZOOM_STEP = 2;
+const MAX_ZOOM = 8;
 // How far away the globe starts before it first turns to the visitor.
 const SPIN_IN_DEGREES = 110;
 
@@ -34,6 +37,8 @@ const { projection, setView, outline } = createUnrollProjection();
 const path = geoPath(projection).digits(1);
 
 const boxOf = (svg: SVGSVGElement) => ({ width: svg.clientWidth, height: svg.clientHeight, padding: PADDING });
+
+const clampZoom = (zoom: number) => Math.max(1, Math.min(MAX_ZOOM, zoom));
 
 function withClampedCenter(pose: Pose, svg: SVGSVGElement): Pose {
   const [lon, lat] = pose.center;
@@ -57,6 +62,8 @@ const INITIAL_POSE: Pose = { center: [0, 15], unroll: 0, zoom: 1 };
 export default function Globe({ point, flat, label }: GlobeProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const outlineRef = useRef<SVGPathElement>(null);
+  const zoomInRef = useRef<HTMLButtonElement>(null);
+  const zoomOutRef = useRef<HTMLButtonElement>(null);
   const graticuleRef = useRef<SVGPathElement>(null);
   const bordersRef = useRef<SVGPathElement>(null);
   const coastRef = useRef<SVGPathElement>(null);
@@ -102,8 +109,12 @@ export default function Globe({ point, flat, label }: GlobeProps) {
 
   const moveTo = useCallback((next: Pose, duration: number) => {
     cancelAnimationFrame(frameRef.current);
-    const target = withClampedCenter(next, svgRef.current!);
+    const svg = svgRef.current!;
+    const target = withClampedCenter(next, svg);
     targetRef.current = target;
+    svg.toggleAttribute('data-zoomed', target.zoom > 1);
+    zoomInRef.current?.setAttribute('aria-disabled', String(target.zoom >= MAX_ZOOM));
+    zoomOutRef.current?.setAttribute('aria-disabled', String(target.zoom <= 1));
 
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       poseRef.current = target;
@@ -162,6 +173,15 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     return () => cancelAnimationFrame(frameRef.current);
   }, [draw, flat, inView, lat, lon, moveTo]);
 
+  function zoomBy(factor: number) {
+    const target = targetRef.current;
+    const zoom = clampZoom(target.zoom * factor);
+    if (zoom === target.zoom) return;
+    // The first step in goes to the visitor; after that, to wherever was dragged into view.
+    const towardsVisitor = target.zoom === 1 && lat !== undefined && lon !== undefined;
+    moveTo({ ...target, center: towardsVisitor ? [lon, lat] : target.center, zoom }, ZOOM_MS);
+  }
+
   function startDrag(event: PointerEvent<SVGSVGElement>) {
     // A drag stops the current turn, which mid-unroll would leave it half open.
     if (event.button !== 0 || poseRef.current.unroll !== targetRef.current.unroll) return;
@@ -188,24 +208,30 @@ export default function Globe({ point, flat, label }: GlobeProps) {
   }
 
   return (
-    <svg
-      ref={svgRef}
-      className={styles.globe}
-      role="img"
-      aria-label={label}
-      onPointerDown={startDrag}
-      onPointerMove={drag}
-      onPointerUp={endDrag}
-      onPointerCancel={endDrag}
-    >
-      <path ref={outlineRef} className={styles.outline} />
-      <path ref={graticuleRef} className={styles.graticule} />
-      <path ref={bordersRef} className={styles.borders} />
-      <path ref={coastRef} className={styles.coast} />
-      <g ref={markerRef} style={{ display: 'none' }}>
-        <circle className={styles.halo} r={11} />
-        <circle className={styles.marker} r={5} />
-      </g>
-    </svg>
+    <div className={styles.stage}>
+      <svg
+        ref={svgRef}
+        className={styles.globe}
+        role="img"
+        aria-label={label}
+        onPointerDown={startDrag}
+        onPointerMove={drag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+      >
+        <path ref={outlineRef} className={styles.outline} />
+        <path ref={graticuleRef} className={styles.graticule} />
+        <path ref={bordersRef} className={styles.borders} />
+        <path ref={coastRef} className={styles.coast} />
+        <g ref={markerRef} style={{ display: 'none' }}>
+          <circle className={styles.halo} r={11} />
+          <circle className={styles.marker} r={5} />
+        </g>
+      </svg>
+      <div className={styles.zoom}>
+        <button ref={zoomInRef} type="button" aria-label="Zoom in" onClick={() => zoomBy(ZOOM_STEP)}>+</button>
+        <button ref={zoomOutRef} type="button" aria-label="Zoom out" aria-disabled onClick={() => zoomBy(1 / ZOOM_STEP)}>−</button>
+      </div>
+    </div>
   );
 }
