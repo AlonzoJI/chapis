@@ -24,18 +24,11 @@ const SPIN_IN_DEGREES = 110;
 // Sharper outlines are a larger download, so they load the first time someone zooms in this far.
 const DETAIL_ZOOM = 3;
 
-// ISO numeric codes. The site names both places Palestine, so the line between them is left out.
-const DRAWN_AS_ONE = new Set(['376', '275']);
-
 function toOutlines(topoJson: unknown) {
   const topology = topoJson as Topology<{ countries: GeometryCollection }>;
   const { countries } = topology.objects;
   const coast = mesh(topology, countries, (a, b) => a === b);
-  const borders = mesh(
-    topology,
-    countries,
-    (a, b) => a !== b && !(DRAWN_AS_ONE.has(String(a.id)) && DRAWN_AS_ONE.has(String(b.id))),
-  );
+  const borders = mesh(topology, countries, (a, b) => a !== b);
   return {
     coast: splitIntoPieces(withShortSegments(coast)),
     borders: splitIntoPieces(withShortSegments(borders)),
