@@ -77,7 +77,7 @@ export const PROGRAMS: ExperienceItem[] = PROGRAMS_RAW.map(p => ({
 }));
 
 export const PROJECTS: Project[] = [
-  { name: 'TrySilva', year: '2027', desc: "Mock product management interviews, out loud, with an AI that asks follow-ups.", tags: ['TypeScript', 'React', 'Express', 'PostgreSQL'], link: 'https://trysilva.vercel.app/signup' },
+  { name: 'TrySilva', year: '2027', desc: "Mock product management interviews, out loud, with an AI that asks follow-ups.", tags: ['TypeScript', 'React', 'Express', 'PostgreSQL'], link: 'https://trysilva.vercel.app' },
   { name: 'StackSense', year: '2026', desc: "An open-source Python SDK that tracks the cost, tokens and latency of every LLM call.", tags: ['Python', 'SQLAlchemy', 'PostgreSQL', 'Flask'], link: 'https://stacksense.xyz/' },
   { name: 'Stora', year: '2026', desc: "Ships iOS and Android apps to the App Store and Google Play straight from a GitHub repo.", tags: ['AI agents', 'MCP', 'GitHub Actions'], link: 'https://www.stora.sh/' },
   { name: 'Goatola', year: '2026', desc: "A Mac app that records and transcribes calls without a bot, then cleans up your notes with AI.", tags: ['Swift', 'SwiftUI', 'Core Audio', 'SQLite'], link: 'https://github.com/AlonzoJI/goatola' },
