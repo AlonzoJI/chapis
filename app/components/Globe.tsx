@@ -60,7 +60,7 @@ async function loadCountryFinder() {
   return (findCountry ??= createCountryFinder(detailedWorld as unknown as WorldTopology));
 }
 
-const { projection, setView, placeAt, visibleCap, outline } = createUnrollProjection();
+const { projection, setView, placeAt, centerAfterGesture, visibleCap, outline } = createUnrollProjection();
 const path = geoPath(projection).digits(1);
 
 /** The places at and around a spot in the box, nearest first. */
@@ -181,15 +181,9 @@ export default function Globe({ point, flat, label }: GlobeProps) {
     cancelAnimationFrame(frameRef.current);
 
     const box = svg.getBoundingClientRect();
-    const fromMiddleX = gesture.x - box.left - box.width / 2;
-    const fromMiddleY = gesture.y - box.top - box.height / 2;
     const zoom = clampZoom(pose.zoom * gesture.factor);
-    const degreesPerPixel = 180 / (Math.PI * projection.scale());
-    const gained = degreesPerPixel * (1 - pose.zoom / zoom);
-    const center: Pose['center'] = [
-      pose.center[0] - gesture.dx * degreesPerPixel + fromMiddleX * gained,
-      pose.center[1] + gesture.dy * degreesPerPixel - fromMiddleY * gained,
-    ];
+    const spot = { ...gesture, x: gesture.x - box.left, y: gesture.y - box.top };
+    const center = centerAfterGesture(spot, zoom);
     poseRef.current = withClampedCenter({ ...pose, center, zoom }, svg);
     targetRef.current = poseRef.current;
     prepareForZoom(zoom);

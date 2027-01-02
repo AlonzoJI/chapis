@@ -1,11 +1,13 @@
-import { geoClipAntimeridian, geoClipRectangle, geoDistance, geoInterpolate, geoProjection } from 'd3-geo';
+import { geoClipAntimeridian, geoClipRectangle, geoDistance, geoEqualEarth, geoInterpolate, geoProjection } from 'd3-geo';
 import type { MultiLineString, Position } from 'geojson';
 import type { Cap } from './outlines';
 
 // A projection that flattens from a globe (unroll 0) to a world map (unroll 1).
 // Think of peeling a label off a ball: the surface is drawn on a larger and
 // larger sphere, so it curves less and more of the far side comes into view,
-// until the sphere is so large that the sheet is flat.
+// until the sphere is so large that the sheet is flat. On the way, its rows are
+// resized and respaced to end as an Equal Earth map, which shows every country
+// at its true relative size.
 
 const HALF_PI = Math.PI / 2;
 const EDGE_STEPS = 48;
@@ -56,6 +58,30 @@ const MAX_WHOLE_GLOBE_TILT = 40;
 const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
 const toDegrees = (radians: number) => (radians * 180) / Math.PI;
 
+const equalEarth = geoEqualEarth().scale(1).translate([0, 0]);
+
+/** How far up the Equal Earth map a latitude is, and how wide its row is per radian of longitude. */
+function equalEarthRow(phi: number) {
+  const [x, y] = equalEarth([toDegrees(1), toDegrees(phi)])!;
+  return { width: x, height: -y };
+}
+
+/** The latitude drawn at a height, given heights that only ever grow from pole to pole. */
+function latitudeAtHeight(height: number, heightOf: (phi: number) => number) {
+  let south = -HALF_PI;
+  let north = HALF_PI;
+  for (let step = 0; step < 50; step++) {
+    const middle = (south + north) / 2;
+    if (heightOf(middle) < height) south = middle;
+    else north = middle;
+  }
+  return (south + north) / 2;
+}
+
+const equalEarthHeight = (phi: number) => equalEarthRow(phi).height;
+const EQUAL_EARTH_HALF_WIDTH = Math.PI * equalEarthRow(0).width;
+const EQUAL_EARTH_HALF_HEIGHT = equalEarthHeight(HALF_PI);
+
 /**
  * Keeps a centre latitude sensible for a fully rolled or unrolled view: a flat
  * map never shows space past its top or bottom, and a globe may only tilt all
@@ -64,8 +90,10 @@ const toDegrees = (radians: number) => (radians * 180) / Math.PI;
 export function clampLatitude(lat: number, { width, height, padding, unroll, zoom }: Omit<View, 'center'>) {
   let limit: number;
   if (unroll === 1) {
-    const scale = zoom * Math.min((width / 2 - padding) / Math.PI, (height / 2 - padding) / HALF_PI);
-    limit = Math.max(0, 90 - toDegrees((height / 2 - padding) / scale));
+    const halfHeight = height / 2 - padding;
+    const scale = zoom * Math.min((width / 2 - padding) / EQUAL_EARTH_HALF_WIDTH, halfHeight / EQUAL_EARTH_HALF_HEIGHT);
+    const room = EQUAL_EARTH_HALF_HEIGHT - halfHeight / scale;
+    limit = room > 0 ? toDegrees(latitudeAtHeight(room, equalEarthHeight)) : 0;
   } else {
     limit = MAX_WHOLE_GLOBE_TILT + (90 - MAX_WHOLE_GLOBE_TILT) * Math.min(1, (zoom - 1) * 2);
   }
@@ -76,14 +104,26 @@ export function createUnrollProjection() {
   let curvature = 1;
   let view: View = { width: 1, height: 1, padding: 0, center: [0, 0], unroll: 0, zoom: 1 };
 
-  const raw = (lambda: number, phi: number): [number, number] => [
-    (Math.cos(phi * curvature) * Math.sin(lambda * curvature)) / curvature,
-    Math.sin(phi * curvature) / curvature,
-  ];
-  // Gives NaN for anything off the edge of the globe.
+  /** One line of latitude at the current stage, between its place on the globe and on the map. */
+  const rowAt = (phi: number) => {
+    const flat = equalEarthRow(phi);
+    const between = (curved: number, end: number) => curved + (end - curved) * view.unroll;
+    return {
+      width: between(Math.cos(phi * curvature), flat.width),
+      height: between(Math.sin(phi * curvature) / curvature, flat.height),
+    };
+  };
+  const heightOf = (phi: number) => rowAt(phi).height;
+
+  const raw = (lambda: number, phi: number): [number, number] => {
+    const { width, height } = rowAt(phi);
+    return [(width * Math.sin(lambda * curvature)) / curvature, height];
+  };
+  // Gives NaN for anything off the edge of the globe or past the poles.
   raw.invert = (x: number, y: number): [number, number] => {
-    const phi = Math.asin(y * curvature) / curvature;
-    return [Math.asin((x * curvature) / Math.cos(phi * curvature)) / curvature, phi];
+    if (Math.abs(y) > heightOf(HALF_PI)) return [NaN, NaN];
+    const phi = latitudeAtHeight(y, heightOf);
+    return [Math.asin((x * curvature) / rowAt(phi).width) / curvature, phi];
   };
   const projection = geoProjection(raw);
 
@@ -132,21 +172,43 @@ export function createUnrollProjection() {
         .scale(scale);
     },
 
-    /** A patch of the globe that covers everything in the box, and maybe a little more. */
-    visibleCap(): Cap {
+    /** The centre that keeps the place under a pointer there, after it moved by (dx, dy) to (x, y). */
+    centerAfterGesture({ x, y, dx, dy }: { x: number; y: number; dx: number; dy: number }, zoom: number): View['center'] {
       const [lon, lat] = view.center;
-      const scale = projection.scale();
-      const slide = middleY(scale) - view.height / 2;
-      const isFlat = view.unroll === 1;
-      const reach = Math.hypot(view.width / 2 + OVERSCAN, view.height / 2 + OVERSCAN + (isFlat ? 0 : Math.abs(slide)));
-      const bend = (reach / scale) * curvature;
-      return {
-        center: [lon, isFlat ? toDegrees(slide / scale) : lat * (1 - view.unroll)],
-        radius: bend >= 1 ? Math.PI : Math.asin(bend) / curvature,
-      };
+      const before = projection.scale();
+      const after = (before * zoom) / view.zoom;
+      const right = x - view.width / 2;
+      const down = y - view.height / 2;
+      const east = (right - dx) / before - right / after;
+      const south = (down - dy) / before - down / after;
+      if (view.unroll < 1) return [lon + toDegrees(east), lat - toDegrees(south)];
+
+      const centerHeight = heightOf(toRadians(lat));
+      const held = latitudeAtHeight(centerHeight - (down - dy) / before, heightOf);
+      return [
+        lon + toDegrees(east / rowAt(held).width),
+        toDegrees(latitudeAtHeight(centerHeight - south, heightOf)),
+      ];
     },
 
-    /** SVG path of the edge: a circle for the globe, a rectangle for the map. */
+    /** A patch of the globe that covers everything in the box, and maybe a little more. */
+    visibleCap(): Cap {
+      const scale = projection.scale();
+      const middle = middleY(scale);
+      const north = latitudeAtHeight((middle + OVERSCAN) / scale, heightOf);
+      const south = latitudeAtHeight((middle - view.height - OVERSCAN) / scale, heightOf);
+      // Rows get narrower towards the poles, so the one nearest a pole fits the most longitude.
+      const narrowest = rowAt(Math.max(Math.abs(north), Math.abs(south))).width;
+      const bend = (((view.width / 2 + OVERSCAN) / scale) * curvature) / narrowest;
+      const reach = bend < 1 ? Math.min(edgeLongitude(), Math.asin(bend) / curvature) : edgeLongitude();
+      // Up to a quarter turn away, the corners are the furthest places in view.
+      if (reach > HALF_PI) return { center: view.center, radius: Math.PI };
+      const middleLat = view.center[1] * view.unroll;
+      const corners = [north, south].map(phi => geoDistance([0, middleLat], [toDegrees(reach), toDegrees(phi)]));
+      return { center: view.center, radius: Math.max(...corners) };
+    },
+
+    /** SVG path of the edge: a circle for the globe, flat ends and rounded sides for the map. */
     outline() {
       const edge = edgeLongitude();
       const scale = projection.scale();

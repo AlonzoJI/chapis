@@ -1,7 +1,7 @@
 // Run with: npx tsx --test app/lib/unrollProjection.test.ts
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { geoEquirectangular, geoGraticule10, geoOrthographic, geoPath } from 'd3-geo';
+import { geoEqualEarth, geoGraticule10, geoOrthographic, geoPath } from 'd3-geo';
 import { clampLatitude, createUnrollProjection, withShortSegments } from './unrollProjection.ts';
 
 const BOX = { width: 552, height: 360, padding: 4 };
@@ -30,10 +30,10 @@ test('rolled up, grid lines are cut off at the same place as on an orthographic 
   }
 });
 
-test('unrolled, it matches an equirectangular map that fills the width', () => {
+test('unrolled, it matches an Equal Earth map that fills the width', () => {
   const { projection, setView } = createUnrollProjection();
   setView({ ...BOX, center: [0, 0], unroll: 1, zoom: 1 });
-  const map = geoEquirectangular().translate([276, 180]).scale(272 / Math.PI);
+  const map = geoEqualEarth().fitExtent([[4, 4], [548, 356]], { type: 'Sphere' });
   for (const place of PLACES) assertClose(projection(place), map(place));
 });
 
@@ -54,8 +54,8 @@ test('the centre stays in the middle of the box when zoomed in', () => {
   const { projection, setView } = createUnrollProjection();
   for (const unroll of [0, 1]) {
     for (const zoom of [3, 8]) {
-      setView({ ...BOX, center: [-83, 40], unroll, zoom });
-      assertClose(projection([-83, 40]), [276, 180]);
+      setView({ ...BOX, center: [-83, 30], unroll, zoom });
+      assertClose(projection([-83, 30]), [276, 180]);
     }
   }
 });
@@ -86,5 +86,17 @@ test('a spot in the box leads back to the place drawn there', () => {
     }
     setView({ width: 552, height: 360, padding: 4, center: [0, 0], unroll, zoom: 1 });
     assert.equal(placeAt(1, 1), null);
+  }
+});
+
+test('on a flat map, the place under the pointer stays there through a drag or pinch', () => {
+  const { projection, setView, placeAt, centerAfterGesture } = createUnrollProjection();
+  setView({ ...BOX, center: [20, 30], unroll: 1, zoom: 3 });
+  const held = placeAt(400, 100)!;
+  for (const zoom of [3, 4]) {
+    setView({ ...BOX, center: [20, 30], unroll: 1, zoom: 3 });
+    const center = centerAfterGesture({ x: 430, y: 120, dx: 30, dy: 20 }, zoom);
+    setView({ ...BOX, center, unroll: 1, zoom });
+    assertClose(projection(held), [430, 120]);
   }
 });
