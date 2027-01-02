@@ -36,7 +36,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Content behind the opening screen is not painted until "enter" is pressed.
+/* Content behind the opening screen is not painted until its question is answered.
    It cannot be seen anyway, and this keeps it from counting as the page's
    largest paint. app/layout.tsx adds opening-seen before first paint for
    returning visitors; OpeningScreen adds opening-leaving when the fade starts. */

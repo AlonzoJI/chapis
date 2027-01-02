@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { DM_Mono, EB_Garamond } from "next/font/google";
+import MusicPlayer from "./components/MusicPlayer";
 import "./globals.css";
 
 const description =
@@ -41,7 +42,10 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: openingSeenScript }} />
       </head>
-      <body>{children}</body>
+      <body>
+        {children}
+        <MusicPlayer />
+      </body>
     </html>
   );
 }

@@ -1,5 +1,5 @@
-// The one Spotify controller for the whole app, shared by the opening screen
-// and the idle gallery. Components read MusicState through
+// The one Spotify controller for the whole app, shared by the docked
+// player and the idle gallery. Components read MusicState through
 // useSyncExternalStore and drive playback with the functions below.
 //
 // A "clip" is the startSec..endSec slice of a song. Every clip is guaranteed
@@ -11,13 +11,10 @@ import { OPENER, SONGS, type Song } from '@/data/collection';
 import { ShuffleBag } from './shuffleBag';
 import { loadSpotifyIframeApi, type EmbedController, type PlaybackUpdate } from './spotify';
 
-/** opening: on the opening screen, where the visitor starts Sentry from the embed. */
-export type MusicMode = 'hidden' | 'opening' | 'docked' | 'gallery';
-/**
- * cued: loaded and waiting for the visitor to press play in the embed.
- * blocked: the browser refused to start audio; the visitor must tap play in the embed.
- */
-export type MusicStatus = 'off' | 'cued' | 'loading' | 'playing' | 'blocked';
+/** docked: in the corner of the site, where the opener plays after a yes. */
+export type MusicMode = 'hidden' | 'docked' | 'gallery';
+/** blocked: the browser refused to start audio; the visitor must tap play in the embed. */
+export type MusicStatus = 'off' | 'loading' | 'playing' | 'blocked';
 
 export type MusicState = {
   mode: MusicMode;
@@ -26,8 +23,6 @@ export type MusicState = {
   muted: boolean;
   /** False once the embed failed to load; callers fall back to timers. */
   available: boolean;
-  /** A tap anywhere already failed to start audio; only the embed's own button will. */
-  needsEmbedTap: boolean;
 };
 
 /** If playback has not started this long after play(), assume the browser blocked it. */
@@ -43,7 +38,6 @@ const SERVER_STATE: MusicState = {
   song: null,
   muted: false,
   available: true,
-  needsEmbedTap: false,
 };
 
 let state: MusicState = SERVER_STATE;
@@ -146,8 +140,6 @@ type Clip = {
   endAt: number;
   /** startSec was out of reach (preview), so the track was reloaded at 0. */
   previewRetry: boolean;
-  /** Loaded without play(); starts when the visitor presses play in the embed. */
-  cued: boolean;
   watchdog?: number;
   blockedTimer?: number;
 };
@@ -173,7 +165,6 @@ function sendToPlayer(c: Clip) {
   c.sentToPlayer = true;
   // loadUri, then play, then (once audio is actually running) seek to startSec.
   controller.loadUri(c.song.spotifyUri, false, c.song.startSec);
-  if (c.cued) return;
   controller.play();
   c.blockedTimer = window.setTimeout(() => {
     if (clip === c && !c.started) {
@@ -235,10 +226,6 @@ function endClip(reason: string) {
   if (state.mode === 'docked') {
     controller?.pause();
     setState({ mode: 'hidden', status: 'off', song: null });
-  } else if (state.mode === 'opening') {
-    // Stop at endSec and cue the clip again so it can be replayed.
-    controller?.pause();
-    cueClip(ended.song, 'opening');
   }
   clipEndListeners.forEach(listener => listener());
 }
@@ -257,30 +244,12 @@ function abandonClip() {
 export function playClip(song: Song, mode: MusicMode): boolean {
   if (!state.available || !isPlayableUri(song.spotifyUri)) return false;
   abandonClip();
-  const c: Clip = { song, sentToPlayer: false, started: false, startedAt: 0, endAt: song.endSec, previewRetry: false, cued: false };
+  const c: Clip = { song, sentToPlayer: false, started: false, startedAt: 0, endAt: song.endSec, previewRetry: false };
   clip = c;
-  // On the opening screen a blocked clip waits for the visitor indefinitely;
-  // everywhere else the watchdog guarantees the clip ends.
-  if (mode !== 'opening') armWatchdog(c, clipMs(song) + BLOCKED_AFTER_MS + WATCHDOG_SLACK_MS);
-  setState({ mode, song, status: 'loading', needsEmbedTap: false });
+  armWatchdog(c, clipMs(song) + BLOCKED_AFTER_MS + WATCHDOG_SLACK_MS);
+  setState({ mode, song, status: 'loading' });
   sendToPlayer(c);
   log('play', song.id, `${song.startSec}-${song.endSec}s`, controller ? '' : '(queued until ready)');
-  return true;
-}
-
-/**
- * Loads a clip at startSec and shows the player without starting audio. The
- * visitor starts it with the embed's own play button; clip tracking (end at
- * endSec, preview handling) then works as with playClip.
- */
-export function cueClip(song: Song, mode: MusicMode): boolean {
-  if (!state.available || !isPlayableUri(song.spotifyUri)) return false;
-  abandonClip();
-  const c: Clip = { song, sentToPlayer: false, started: false, startedAt: 0, endAt: song.endSec, previewRetry: false, cued: true };
-  clip = c;
-  setState({ mode, song, status: 'cued' });
-  sendToPlayer(c);
-  log('cue', song.id, `${song.startSec}-${song.endSec}s`, controller ? '' : '(queued until ready)');
   return true;
 }
 
@@ -300,7 +269,7 @@ export function nudgePlayback() {
   if (state.status === 'blocked') setState({ status: 'loading' });
   c.blockedTimer = window.setTimeout(() => {
     // Some browsers (notably iPhone Safari) only accept a tap on the embed itself.
-    if (clip === c && !c.started) setState({ status: 'blocked', needsEmbedTap: true });
+    if (clip === c && !c.started) setState({ status: 'blocked' });
   }, BLOCKED_AFTER_MS);
 }
 
